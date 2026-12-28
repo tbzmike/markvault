@@ -31,8 +31,38 @@ jobs:
       - name: Unzip project
         run: unzip -o -q source.zip -d project
 
+      - name: Prepare release signing
+        shell: bash
+        env:
+          MARKVAULT_RELEASE_KEYSTORE_B64: ${{ secrets.MARKVAULT_RELEASE_KEYSTORE_B64 }}
+          MARKVAULT_RELEASE_STORE_PASSWORD: ${{ secrets.MARKVAULT_RELEASE_STORE_PASSWORD }}
+          MARKVAULT_RELEASE_KEY_ALIAS: ${{ secrets.MARKVAULT_RELEASE_KEY_ALIAS }}
+          MARKVAULT_RELEASE_KEY_PASSWORD: ${{ secrets.MARKVAULT_RELEASE_KEY_PASSWORD }}
+        run: |
+          set +x
+          set -euo pipefail
+          umask 077
+          test -n "$MARKVAULT_RELEASE_KEYSTORE_B64"
+          test -n "$MARKVAULT_RELEASE_STORE_PASSWORD"
+          test -n "$MARKVAULT_RELEASE_KEY_ALIAS"
+          test -n "$MARKVAULT_RELEASE_KEY_PASSWORD"
+          printf '%s' "$MARKVAULT_RELEASE_KEYSTORE_B64" | base64 --decode > "$RUNNER_TEMP/markvault-release.jks"
+          test -s "$RUNNER_TEMP/markvault-release.jks"
+          keytool -list -keystore "$RUNNER_TEMP/markvault-release.jks" \
+            -storepass:env MARKVAULT_RELEASE_STORE_PASSWORD \
+            -alias "$MARKVAULT_RELEASE_KEY_ALIAS" >/dev/null
+
       - name: Build APK
+        env:
+          MARKVAULT_RELEASE_STORE_FILE: ${{ runner.temp }}/markvault-release.jks
+          MARKVAULT_RELEASE_STORE_PASSWORD: ${{ secrets.MARKVAULT_RELEASE_STORE_PASSWORD }}
+          MARKVAULT_RELEASE_KEY_ALIAS: ${{ secrets.MARKVAULT_RELEASE_KEY_ALIAS }}
+          MARKVAULT_RELEASE_KEY_PASSWORD: ${{ secrets.MARKVAULT_RELEASE_KEY_PASSWORD }}
         run: cd project && gradle assembleRelease --no-daemon
+
+      - name: Remove temporary release signing file
+        if: always()
+        run: rm -f "$RUNNER_TEMP/markvault-release.jks"
 
       - name: Collect APK
         run: cp project/app/build/outputs/apk/release/app-release.apk MarkVault.apk
