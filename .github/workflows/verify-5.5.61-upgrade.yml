@@ -1,0 +1,68 @@
+name: Verify MarkVault 5.5.61 signed upgrade
+on:
+  push:
+    branches: [verify-5.5.61-upgrade]
+    paths: ['.github/workflows/verify-5.5.61-upgrade.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  signed-upgrade:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [34, 36]
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 51366967060
+          name: MarkVault-APK
+          path: old
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 52267492278
+          name: MarkVault-APK
+          path: new
+      - name: Verify exact APK identities
+        run: |
+          echo '4c4c745786646869d15d9c8faea6b9c5267173123795761d0665f015cb7a7086  old/MarkVault.apk' | sha256sum -c
+          echo 'a26c02972bdf23e6614fc99b8cc4c8f71e70cd9900ef4e287216dcdc04369dec  new/MarkVault.apk' | sha256sum -c
+      - name: Enable KVM
+        run: |
+          sudo modprobe kvm || true
+          sudo modprobe kvm_intel || true
+          sudo modprobe kvm_amd || true
+          test -c /dev/kvm
+          sudo chmod 666 /dev/kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: ${{ matrix.api }}
+          target: google_apis
+          arch: x86_64
+          profile: pixel_2
+          emulator-options: -no-window -gpu swiftshader -noaudio -no-boot-anim -no-snapshot
+          script: |
+            set -euo pipefail
+            adb install --no-streaming -r old/MarkVault.apk
+            adb shell dumpsys package com.tebogo.markvault | grep 'versionCode=509'
+            oldtime="$(adb shell dumpsys package com.tebogo.markvault | grep 'firstInstallTime=' | head -1)"
+            echo "Original: $oldtime"
+            adb shell monkey -p com.tebogo.markvault 1
+            sleep 4
+            adb install --no-streaming -r new/MarkVault.apk
+            adb shell dumpsys package com.tebogo.markvault | grep 'versionCode=510'
+            newtime="$(adb shell dumpsys package com.tebogo.markvault | grep 'firstInstallTime=' | head -1)"
+            test "$oldtime" = "$newtime"
+            echo "PASS: exact signed 509 to 510 normal-file upgrade; original install time retained."
+            adb shell monkey -p com.tebogo.markvault 1
+            sleep 4
+            adb uninstall com.tebogo.markvault
+            adb install --no-streaming old/MarkVault.apk
+            size="$(stat -c %s new/MarkVault.apk)"
+            cat new/MarkVault.apk | adb shell pm install -r -S "$size"
+            adb shell dumpsys package com.tebogo.markvault | grep 'versionCode=510'
+            echo "PASS: exact signed 509 to 510 streamed stdin upgrade (non-seekable pipe)."
