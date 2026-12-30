@@ -1,37 +1,70 @@
 name: Build MarkVault APK
-
 on:
   push:
     paths:
       - "source.zip"
       - ".github/workflows/build.yml"
   workflow_dispatch:
-
 permissions:
-  contents: write
-
+  contents: read
+  actions: read
 jobs:
   build:
-    if: github.ref != 'refs/heads/main' || !contains(github.event.head_commit.message, '[verified-artifact]')
+    if: github.ref == 'refs/heads/verify/markvault-5.5.65-hnsw'
     runs-on: ubuntu-latest
+    timeout-minutes: 70
     steps:
-      - name: Get the code
-        uses: actions/checkout@v4
-
-      - name: Set up Java 17
-        uses: actions/setup-java@v4
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "17"
-
-      - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.9"
-
-      - name: Unzip project
-        run: unzip -o -q source.zip -d project
-
+      - name: Exact published artifact 5.5.62
+        uses: actions/download-artifact@v4
+        with:
+          name: MarkVault-APK
+          path: exact62
+          run-id: 52763066830
+          github-token: ${{ github.token }}
+      - name: Exact published artifact 5.5.64
+        uses: actions/download-artifact@v4
+        with:
+          name: MarkVault-APK
+          path: exact64
+          run-id: 52800908677
+          github-token: ${{ github.token }}
+      - name: Verify exact baseline and candidate source
+        run: |
+          set -euo pipefail
+          echo 'c4e4d9896a3e4d641236fa7d7154409e263c71c11c9f3d69bc25a9d98c52e136  exact62/MarkVault.apk' | sha256sum -c -
+          echo '341536b2d18599a4cf7efe3b6bbae3af93ea93a00dbbeee8897207b3c26db3ee  exact64/MarkVault.apk' | sha256sum -c -
+          echo '75731ad5322ca533fbfa11007d158f60989d7ef3a03ec2c16081d68996eac54f  source.zip' | sha256sum -c -
+          unzip -q source.zip -d project
+          cp project/tools/tests/HnswRegression565Test.kt project/app/src/androidTest/java/com/tebogo/markvault/HnswRegressionDiagnostic.kt
+          mkdir -p project/app/src/androidTest/assets
+          curl -fL --retry 2 https://huggingface.co/Xenova/all-MiniLM-L6-v2/resolve/main/onnx/model_quantized.onnx -o project/app/src/androidTest/assets/minilm_l6_v2.onnx
+          curl -fL --retry 2 https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2/resolve/main/vocab.txt -o project/app/src/androidTest/assets/minilm_l6_v2_vocab.txt
+          echo 'afdb6f1a0e45b715d0bb9b11772f032c399babd23bfc31fed1c170afc848bdb1  project/app/src/androidTest/assets/minilm_l6_v2.onnx' | sha256sum -c -
+          echo '07eced375cec144d27c900241f3e339478dec958f92fddbc551f295c992038a3  project/app/src/androidTest/assets/minilm_l6_v2_vocab.txt' | sha256sum -c -
+      - name: Create deterministic full-size production HNSW graph
+        run: |
+          g++ -std=c++17 -O3 -ffp-contract=off -pthread -Iproject/app/src/main/cpp -Iproject/app/src/main/cpp/vendor/include project/tools/tests/hnsw_full_fixture_565.cpp -o fixture-builder
+          fixture=project/app/src/androidTest/assets
+          ./fixture-builder "$fixture/graph-fixture.bin" "$fixture/fixture-samples.bin"
+          sha256sum "$fixture/graph-fixture.bin" "$fixture/fixture-samples.bin"
+          echo '0ca61c46b984a042373741147c1fa08465f2c78d7b7a1577f949f2b3f5eb2347  project/app/src/androidTest/assets/graph-fixture.bin' | sha256sum -c -
+          echo '8cbef6fa33379008c1be89333c9bd851a90a3f9f8a7d3f92f83806350140f2c5  project/app/src/androidTest/assets/fixture-samples.bin' | sha256sum -c -
+      - name: Preserve synthetic fixture for reruns only
+        uses: actions/upload-artifact@v4
+        with:
+          name: HNSW-test-fixture
+          path: |
+            project/app/src/androidTest/assets/graph-fixture.bin
+            project/app/src/androidTest/assets/fixture-samples.bin
+          retention-days: 7
       - name: Prepare release signing
         shell: bash
         env:
@@ -53,13 +86,39 @@ jobs:
             -storepass:env MARKVAULT_RELEASE_STORE_PASSWORD \
             -alias "$MARKVAULT_RELEASE_KEY_ALIAS" >/dev/null
 
+      - name: Create signed updater fixtures for tests only
+        env:
+          MARKVAULT_RELEASE_STORE_PASSWORD: ${{ secrets.MARKVAULT_RELEASE_STORE_PASSWORD }}
+          MARKVAULT_RELEASE_KEY_ALIAS: ${{ secrets.MARKVAULT_RELEASE_KEY_ALIAS }}
+          MARKVAULT_RELEASE_KEY_PASSWORD: ${{ secrets.MARKVAULT_RELEASE_KEY_PASSWORD }}
+        run: |
+          set +x
+          set -euo pipefail
+          SDK="$ANDROID_HOME/build-tools/35.0.0"
+          mkdir -p project/app/src/androidTest/assets
+          cat > "$RUNNER_TEMP/fixture-manifest.xml" <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.tebogo.markvault" android:versionCode="515" android:versionName="5.5.66-fixture"><uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35"/><application android:label="Fixture"/></manifest>
+          EOF
+          "$SDK/aapt2" link --manifest "$RUNNER_TEMP/fixture-manifest.xml" -I "$ANDROID_HOME/platforms/android-35/android.jar" -o "$RUNNER_TEMP/fixture-unsigned.apk"
+          "$SDK/zipalign" -f 4 "$RUNNER_TEMP/fixture-unsigned.apk" "$RUNNER_TEMP/fixture-aligned.apk"
+          "$SDK/apksigner" sign --ks "$RUNNER_TEMP/markvault-release.jks" --ks-key-alias "$MARKVAULT_RELEASE_KEY_ALIAS" --ks-pass env:MARKVAULT_RELEASE_STORE_PASSWORD --key-pass env:MARKVAULT_RELEASE_KEY_PASSWORD --out project/app/src/androidTest/assets/newer.apk "$RUNNER_TEMP/fixture-aligned.apk"
+          keytool -genkeypair -keystore "$RUNNER_TEMP/disposable.jks" -storepass fixture-only -keypass fixture-only -alias disposable -dname "CN=Updater test only" -keyalg RSA -keysize 2048 -validity 1 >/dev/null 2>&1
+          "$SDK/apksigner" sign --ks "$RUNNER_TEMP/disposable.jks" --ks-pass pass:fixture-only --out project/app/src/androidTest/assets/wrong-signer.apk "$RUNNER_TEMP/fixture-aligned.apk"
+          rm -f "$RUNNER_TEMP/disposable.jks"
+
       - name: Build APK
         env:
           MARKVAULT_RELEASE_STORE_FILE: ${{ runner.temp }}/markvault-release.jks
           MARKVAULT_RELEASE_STORE_PASSWORD: ${{ secrets.MARKVAULT_RELEASE_STORE_PASSWORD }}
           MARKVAULT_RELEASE_KEY_ALIAS: ${{ secrets.MARKVAULT_RELEASE_KEY_ALIAS }}
           MARKVAULT_RELEASE_KEY_PASSWORD: ${{ secrets.MARKVAULT_RELEASE_KEY_PASSWORD }}
-        run: cd project && gradle assembleRelease --no-daemon
+        run: |
+          cd project
+          if [[ "$GITHUB_REF" == refs/heads/verify/* ]]; then
+            gradle assembleRelease assembleReleaseAndroidTest --no-daemon
+          else
+            gradle assembleRelease --no-daemon
+          fi
 
       - name: Remove temporary release signing file
         if: always()
@@ -72,13 +131,58 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: MarkVault-APK
-          path: MarkVault.apk
+          path: |
+            MarkVault.apk
+            source.zip
 
-      - name: Publish APK to Releases
-        if: github.ref == 'refs/heads/main'
-        uses: softprops/action-gh-release@v2
+      - name: Host search/index regressions
+        if: startsWith(github.ref, 'refs/heads/verify/')
+        run: |
+          cd project
+          python tools/tests/search_index_562_test.py
+          python tools/tests/hnsw_sql_test.py
+          python tools/tests/scope_index_test.py
+          python tools/tests/database_ownership_test.py
+
+
+      - name: Verify signed release candidate
+        run: |
+          set -euo pipefail
+          SDK="$ANDROID_HOME/build-tools/35.0.0"
+          "$SDK/aapt" dump badging MarkVault.apk | grep "versionCode='514' versionName='5.5.65'"
+          "$SDK/apksigner" verify --print-certs MarkVault.apk | tee candidate-signer.txt
+          "$SDK/apksigner" verify --print-certs exact64/MarkVault.apk | tee baseline-signer.txt
+          diff <(grep 'certificate SHA-256 digest' candidate-signer.txt) <(grep 'certificate SHA-256 digest' baseline-signer.txt)
+          sha256sum MarkVault.apk source.zip
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules >/dev/null
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Exact signed populated Android upgrade and regression gates
+        uses: reactivecircus/android-emulator-runner@v2
         with:
-          tag_name: latest
-          name: "MarkVault — latest APK"
-          body: "Fresh MarkVault build. Download MarkVault.apk below and install it."
-          files: MarkVault.apk
+          api-level: 36
+          target: google_apis
+          arch: x86_64
+          disable-animations: true
+          emulator-boot-timeout: 420
+          ram-size: 6144M
+          disk-size: 8192M
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none
+          script: bash verify-565.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: verification-results
+          path: |
+            seed.*
+            clean-*.txt
+            clean-*.log
+            stale-*.txt
+            stale-*.log
+            maintenance-*.txt
+            maintenance-*.log
+            preference-*.txt
+            preference-*.log
+            inherited-regression.txt
