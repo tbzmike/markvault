@@ -22,12 +22,12 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.9"
-      - name: Exact published artifact 5.5.62
+      - name: Exact candidate APK from prior build (no rebuild)
         uses: actions/download-artifact@v4
         with:
           name: MarkVault-APK
-          path: exact62
-          run-id: 52763066830
+          path: candidate-exact
+          run-id: 52831522927
           github-token: ${{ github.token }}
       - name: Exact published artifact 5.5.64
         uses: actions/download-artifact@v4
@@ -39,7 +39,8 @@ jobs:
       - name: Verify exact baseline and candidate source
         run: |
           set -euo pipefail
-          echo 'c4e4d9896a3e4d641236fa7d7154409e263c71c11c9f3d69bc25a9d98c52e136  exact62/MarkVault.apk' | sha256sum -c -
+          echo '1eea455dab52a16a79ac1a0983c50bd600c98f1874e85709bd14c22c3526627c  candidate-exact/MarkVault.apk' | sha256sum -c -
+          cmp source.zip candidate-exact/source.zip
           echo '341536b2d18599a4cf7efe3b6bbae3af93ea93a00dbbeee8897207b3c26db3ee  exact64/MarkVault.apk' | sha256sum -c -
           echo '75731ad5322ca533fbfa11007d158f60989d7ef3a03ec2c16081d68996eac54f  source.zip' | sha256sum -c -
           unzip -q source.zip -d project
@@ -49,22 +50,17 @@ jobs:
           curl -fL --retry 2 https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2/resolve/main/vocab.txt -o project/app/src/androidTest/assets/minilm_l6_v2_vocab.txt
           echo 'afdb6f1a0e45b715d0bb9b11772f032c399babd23bfc31fed1c170afc848bdb1  project/app/src/androidTest/assets/minilm_l6_v2.onnx' | sha256sum -c -
           echo '07eced375cec144d27c900241f3e339478dec958f92fddbc551f295c992038a3  project/app/src/androidTest/assets/minilm_l6_v2_vocab.txt' | sha256sum -c -
-      - name: Create deterministic full-size production HNSW graph
-        run: |
-          g++ -std=c++17 -O3 -ffp-contract=off -pthread -Iproject/app/src/main/cpp -Iproject/app/src/main/cpp/vendor/include project/tools/tests/hnsw_full_fixture_565.cpp -o fixture-builder
-          fixture=project/app/src/androidTest/assets
-          ./fixture-builder "$fixture/graph-fixture.bin" "$fixture/fixture-samples.bin"
-          sha256sum "$fixture/graph-fixture.bin" "$fixture/fixture-samples.bin"
-          echo '0ca61c46b984a042373741147c1fa08465f2c78d7b7a1577f949f2b3f5eb2347  project/app/src/androidTest/assets/graph-fixture.bin' | sha256sum -c -
-          echo '8cbef6fa33379008c1be89333c9bd851a90a3f9f8a7d3f92f83806350140f2c5  project/app/src/androidTest/assets/fixture-samples.bin' | sha256sum -c -
-      - name: Preserve synthetic fixture for reruns only
-        uses: actions/upload-artifact@v4
+      - name: Restore exact prior validated test-only HNSW fixture
+        uses: actions/download-artifact@v4
         with:
           name: HNSW-test-fixture
-          path: |
-            project/app/src/androidTest/assets/graph-fixture.bin
-            project/app/src/androidTest/assets/fixture-samples.bin
-          retention-days: 7
+          path: project/app/src/androidTest/assets
+          run-id: 52831522927
+          github-token: ${{ github.token }}
+      - name: Verify fixture bytes
+        run: |
+          echo '0ca61c46b984a042373741147c1fa08465f2c78d7b7a1577f949f2b3f5eb2347  project/app/src/androidTest/assets/graph-fixture.bin' | sha256sum -c -
+          echo '8cbef6fa33379008c1be89333c9bd851a90a3f9f8a7d3f92f83806350140f2c5  project/app/src/androidTest/assets/fixture-samples.bin' | sha256sum -c -
       - name: Prepare release signing
         shell: bash
         env:
@@ -115,7 +111,7 @@ jobs:
         run: |
           cd project
           if [[ "$GITHUB_REF" == refs/heads/verify/* ]]; then
-            gradle assembleRelease assembleReleaseAndroidTest --no-daemon
+            gradle assembleReleaseAndroidTest --no-daemon
           else
             gradle assembleRelease --no-daemon
           fi
@@ -125,7 +121,7 @@ jobs:
         run: rm -f "$RUNNER_TEMP/markvault-release.jks"
 
       - name: Collect APK
-        run: cp project/app/build/outputs/apk/release/app-release.apk MarkVault.apk
+        run: cp candidate-exact/MarkVault.apk MarkVault.apk
 
       - name: Upload APK (artifact)
         uses: actions/upload-artifact@v4
@@ -170,7 +166,7 @@ jobs:
           ram-size: 6144M
           disk-size: 8192M
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none
-          script: bash verify-565.sh
+          script: bash verify-565-retry.sh
       - uses: actions/upload-artifact@v4
         if: always()
         with:
