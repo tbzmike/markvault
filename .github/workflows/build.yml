@@ -12,7 +12,6 @@ permissions:
 
 jobs:
   build:
-    if: github.ref != 'refs/heads/main' || !contains(github.event.head_commit.message, '[verified-artifact]')
     runs-on: ubuntu-latest
     steps:
       - name: Get the code
@@ -53,13 +52,39 @@ jobs:
             -storepass:env MARKVAULT_RELEASE_STORE_PASSWORD \
             -alias "$MARKVAULT_RELEASE_KEY_ALIAS" >/dev/null
 
+      - name: Create signed updater fixtures for tests only
+        env:
+          MARKVAULT_RELEASE_STORE_PASSWORD: ${{ secrets.MARKVAULT_RELEASE_STORE_PASSWORD }}
+          MARKVAULT_RELEASE_KEY_ALIAS: ${{ secrets.MARKVAULT_RELEASE_KEY_ALIAS }}
+          MARKVAULT_RELEASE_KEY_PASSWORD: ${{ secrets.MARKVAULT_RELEASE_KEY_PASSWORD }}
+        run: |
+          set +x
+          set -euo pipefail
+          SDK="$ANDROID_HOME/build-tools/35.0.0"
+          mkdir -p project/app/src/androidTest/assets
+          cat > "$RUNNER_TEMP/fixture-manifest.xml" <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.tebogo.markvault" android:versionCode="514" android:versionName="5.5.65-fixture"><uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35"/><application android:label="Fixture"/></manifest>
+          EOF
+          "$SDK/aapt2" link --manifest "$RUNNER_TEMP/fixture-manifest.xml" -I "$ANDROID_HOME/platforms/android-35/android.jar" -o "$RUNNER_TEMP/fixture-unsigned.apk"
+          "$SDK/zipalign" -f 4 "$RUNNER_TEMP/fixture-unsigned.apk" "$RUNNER_TEMP/fixture-aligned.apk"
+          "$SDK/apksigner" sign --ks "$RUNNER_TEMP/markvault-release.jks" --ks-key-alias "$MARKVAULT_RELEASE_KEY_ALIAS" --ks-pass env:MARKVAULT_RELEASE_STORE_PASSWORD --key-pass env:MARKVAULT_RELEASE_KEY_PASSWORD --out project/app/src/androidTest/assets/newer.apk "$RUNNER_TEMP/fixture-aligned.apk"
+          keytool -genkeypair -keystore "$RUNNER_TEMP/disposable.jks" -storepass fixture-only -keypass fixture-only -alias disposable -dname "CN=Updater test only" -keyalg RSA -keysize 2048 -validity 1 >/dev/null 2>&1
+          "$SDK/apksigner" sign --ks "$RUNNER_TEMP/disposable.jks" --ks-pass pass:fixture-only --out project/app/src/androidTest/assets/wrong-signer.apk "$RUNNER_TEMP/fixture-aligned.apk"
+          rm -f "$RUNNER_TEMP/disposable.jks"
+
       - name: Build APK
         env:
           MARKVAULT_RELEASE_STORE_FILE: ${{ runner.temp }}/markvault-release.jks
           MARKVAULT_RELEASE_STORE_PASSWORD: ${{ secrets.MARKVAULT_RELEASE_STORE_PASSWORD }}
           MARKVAULT_RELEASE_KEY_ALIAS: ${{ secrets.MARKVAULT_RELEASE_KEY_ALIAS }}
           MARKVAULT_RELEASE_KEY_PASSWORD: ${{ secrets.MARKVAULT_RELEASE_KEY_PASSWORD }}
-        run: cd project && gradle assembleRelease --no-daemon
+        run: |
+          cd project
+          if [[ "$GITHUB_REF" == refs/heads/verify/* ]]; then
+            gradle assembleRelease assembleReleaseAndroidTest --no-daemon
+          else
+            gradle assembleRelease --no-daemon
+          fi
 
       - name: Remove temporary release signing file
         if: always()
@@ -72,10 +97,64 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: MarkVault-APK
-          path: MarkVault.apk
+          path: |
+            MarkVault.apk
+            source.zip
+
+      - name: Host search/index regressions
+        if: startsWith(github.ref, 'refs/heads/verify/')
+        run: |
+          cd project
+          python tools/tests/search_index_562_test.py
+          python tools/tests/hnsw_sql_test.py
+          python tools/tests/scope_index_test.py
+          python tools/tests/database_ownership_test.py
+
+      - name: Baseline signer and version
+        if: startsWith(github.ref, 'refs/heads/verify/')
+        run: |
+          set -euo pipefail
+          curl -fL --retry 3 https://github.com/tbzmike/markvault/releases/download/latest/MarkVault.apk -o baseline.apk
+          SDK_BUILD="$ANDROID_HOME/build-tools/35.0.0"
+          "$SDK_BUILD/aapt" dump badging baseline.apk > baseline-badging.txt
+          "$SDK_BUILD/aapt" dump badging MarkVault.apk > candidate-badging.txt
+          grep "versionCode='512' versionName='5.5.63'" baseline-badging.txt
+          grep "versionCode='513' versionName='5.5.64'" candidate-badging.txt
+          "$SDK_BUILD/apksigner" verify --print-certs baseline.apk | tee baseline-signer.txt
+          "$SDK_BUILD/apksigner" verify --print-certs MarkVault.apk | tee candidate-signer.txt
+          diff <(grep 'certificate SHA-256 digest' baseline-signer.txt) <(grep 'certificate SHA-256 digest' candidate-signer.txt)
+          sha256sum MarkVault.apk source.zip
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules >/dev/null
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Android 16 signed upgrade, offline WebView and inherited regressions
+        if: startsWith(github.ref, 'refs/heads/verify/')
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 36
+          target: google_apis
+          arch: x86_64
+          disable-animations: true
+          emulator-boot-timeout: 420
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none
+          script: |
+            adb install -g baseline.apk
+            adb shell am start -W -n com.tebogo.markvault/.MainActivity
+            adb shell am force-stop com.tebogo.markvault
+            adb install -r -g MarkVault.apk
+            adb shell am start -W -n com.tebogo.markvault/.MainActivity
+            adb install -t project/app/build/outputs/apk/androidTest/release/app-release-androidTest.apk
+            adb shell svc wifi disable
+            adb shell svc data disable
+            adb shell am instrument -w -r com.tebogo.markvault.test/androidx.test.runner.AndroidJUnitRunner | tee android-test-output.txt
+            grep -F 'OK (6 tests)' android-test-output.txt
 
       - name: Publish APK to Releases
-        if: github.ref == 'refs/heads/main'
+        if: github.ref == 'refs/heads/main' && !contains(github.event.head_commit.message, '[verified-artifact]')
         uses: softprops/action-gh-release@v2
         with:
           tag_name: latest
