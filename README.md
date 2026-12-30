@@ -10,6 +10,13 @@ MarkVault is an Android library and document reader with on-device search, optio
 
 Install over your existing version to preserve your library/settings when the signing certificate matches. Updates use the original release signer; MarkVault does not automatically install updates.
 
+## 5.5.64 (513)
+
+- Saved Watchtower ONLINE LIBRARY (WOL) articles no longer depend on unavailable website stylesheets and JavaScript for readable offline layout. The original saved HTML remains untouched; the reader uses a local article copy with publication metadata, text, links, figures and paragraph anchors.
+- Legacy MarkVault snapshots and newly saved WOL article snapshots use the same repair on open, without re-downloading or re-indexing. Refresh reloads the stored reading copy without contacting the original page and preserves its position. Embedded images remain intact; media that was never saved locally may still require internet or opening the original article.
+- Corrected two verified cached-preference initialization races on activity recreation without changing semantic search or saved-article dedup settings and behavior.
+- The live WebViewer, standalone HTML, MHTML, vault data and automatic updater keep their existing paths. See `CHANGES-5.5.64.md` and the [verification results](VERIFICATION-5.5.64-RESULTS.md).
+
 ## 5.5.63 (512)
 
 - Automatic in-app downloads on unmetered internet (default on when unset; an independent Settings toggle). Daily availability checks still respect the user's existing opt-out.
