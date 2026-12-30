@@ -30,7 +30,7 @@ class HnswRegressionDiagnostic {
     private fun graphFile() = File(ctx.filesDir, HnswIndex.fileName(mv))
     private fun stamp() = HnswIndex.readStatsFile(graphFile())!!
     private fun out(msg: String) { Log.i("HnswRegression", msg); println("HnswRegression: $msg") }
-    @Test fun seed() = runBlocking {
+    @Test fun seed(): Unit = runBlocking {
         val prefs = Prefs(ctx)
         prefs.setActiveModelId(descriptor.id); prefs.setHnswSearchEnabled(true); prefs.setHnswAutoBuild(true)
         prefs.setSemanticEnabled(true); prefs.setSemanticScope("all"); prefs.setSemanticDualMode(false)
@@ -101,7 +101,7 @@ class HnswRegressionDiagnostic {
         return result
     }
 
-    @Test fun cleanQueries() = runBlocking {
+    @Test fun cleanQueries(): Unit = runBlocking {
         val generation=File(ctx.filesDir,"fixture-generation.txt").readText().toLong()
         assertEquals(generation,stamp().generation)
         assertEquals(vectorCount,VaultDb.get(ctx).notes().embeddingCount(mv))
@@ -131,7 +131,7 @@ class HnswRegressionDiagnostic {
             else ref.writeText(signature)
         } finally { collect.cancelAndJoin(); scenario.close() }
     }
-    @Test fun maintenanceOrder() = runBlocking {
+    @Test fun maintenanceOrder(): Unit = runBlocking {
         val dao=VaultDb.get(ctx).notes()
         val sql=VaultDb.get(ctx).openHelper.writableDatabase
         val index=AnnIndex(ctx)
@@ -217,7 +217,7 @@ class HnswRegressionDiagnostic {
             withTimeout(30000L){vm.hnswSearchEnabled.first{it}}
         } finally {collect.cancelAndJoin();scenario.close()}
     }
-    @Test fun staleQueries() = runBlocking {
+    @Test fun staleQueries(): Unit = runBlocking {
         val generation=stamp().generation
         val dao=VaultDb.get(ctx).notes()
         val sql=VaultDb.get(ctx).openHelper.writableDatabase

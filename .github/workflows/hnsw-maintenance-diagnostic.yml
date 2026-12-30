@@ -121,7 +121,7 @@ jobs:
               if [ "$version" = patched ]; then adb install -r -g project/app/build/outputs/apk/release/app-release.apk; fi
               for method in cleanQueries staleQueries maintenanceOrder cleanQueries; do
                 adb logcat -c
-                adb shell am instrument -w -r -e class "com.tebogo.markvault.HnswRegressionDiagnostic#$method" com.tebogo.markvault.test/androidx.test.runner.AndroidJUnitRunner | tee -a "$version-$method.txt"
+                adb shell am instrument -w -r -e class "com.tebogo.markvault.HnswRegressionDiagnostic#$method" com.tebogo.markvault.test/androidx.test.runner.AndroidJUnitRunner | tee "$version-$method.txt"
                 adb logcat -d -s HnswRegression MarkVaultPerf MarkVaultAccuracy HnswIndex EmbeddingService AndroidRuntime > "$version-$method.log"
                 cat "$version-$method.log"
                 grep -F 'OK (1 test)' "$version-$method.txt"
