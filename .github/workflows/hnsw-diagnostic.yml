@@ -1,0 +1,146 @@
+name: HNSW persisted-index diagnostic only
+on:
+  push:
+    paths:
+      - '.github/workflows/hnsw-diagnostic.yml'
+      - 'HnswRegressionDiagnostic.kt'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  diagnose:
+    if: github.ref == 'refs/heads/verify/markvault-hnsw-diagnostic'
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+      - name: Exact published artifact 5.5.62
+        uses: actions/download-artifact@v4
+        with:
+          name: MarkVault-APK
+          path: exact62
+          run-id: 52763066830
+          github-token: ${{ github.token }}
+      - name: Exact published artifact 5.5.63
+        uses: actions/download-artifact@v4
+        with:
+          name: MarkVault-APK
+          path: exact63
+          run-id: 52768923958
+          github-token: ${{ github.token }}
+      - name: Exact published artifact 5.5.64
+        uses: actions/download-artifact@v4
+        with:
+          name: MarkVault-APK
+          path: exact64
+          run-id: 52800908677
+          github-token: ${{ github.token }}
+      - name: Verify artifact identity and prepare diagnostic only
+        run: |
+          set -euo pipefail
+          echo 'c4e4d9896a3e4d641236fa7d7154409e263c71c11c9f3d69bc25a9d98c52e136  exact62/MarkVault.apk' | sha256sum -c -
+          echo '3358150ab2f55d25903b2b01ccef3e47b62398efad9a7052c4dfea20a0e18fd1  exact63/MarkVault.apk' | sha256sum -c -
+          echo '341536b2d18599a4cf7efe3b6bbae3af93ea93a00dbbeee8897207b3c26db3ee  exact64/MarkVault.apk' | sha256sum -c -
+          unzip -q exact64/source.zip -d project
+          cp HnswRegressionDiagnostic.kt project/app/src/androidTest/java/com/tebogo/markvault/
+          mkdir -p project/app/src/androidTest/assets
+          curl -fL --retry 2 https://storage.googleapis.com/mediapipe-models/text_embedder/universal_sentence_encoder/float32/latest/universal_sentence_encoder.tflite -o project/app/src/androidTest/assets/use_lite.tflite
+          echo '89ad3c74175dd8caa398cc22b657296d94302d20c525c12b58b29420f7249749  project/app/src/androidTest/assets/use_lite.tflite' | sha256sum -c -
+      - name: Prepare release signing
+        shell: bash
+        env:
+          MARKVAULT_RELEASE_KEYSTORE_B64: ${{ secrets.MARKVAULT_RELEASE_KEYSTORE_B64 }}
+          MARKVAULT_RELEASE_STORE_PASSWORD: ${{ secrets.MARKVAULT_RELEASE_STORE_PASSWORD }}
+          MARKVAULT_RELEASE_KEY_ALIAS: ${{ secrets.MARKVAULT_RELEASE_KEY_ALIAS }}
+          MARKVAULT_RELEASE_KEY_PASSWORD: ${{ secrets.MARKVAULT_RELEASE_KEY_PASSWORD }}
+        run: |
+          set +x
+          set -euo pipefail
+          umask 077
+          test -n "$MARKVAULT_RELEASE_KEYSTORE_B64"
+          test -n "$MARKVAULT_RELEASE_STORE_PASSWORD"
+          test -n "$MARKVAULT_RELEASE_KEY_ALIAS"
+          test -n "$MARKVAULT_RELEASE_KEY_PASSWORD"
+          printf '%s' "$MARKVAULT_RELEASE_KEYSTORE_B64" | base64 --decode > "$RUNNER_TEMP/markvault-release.jks"
+          test -s "$RUNNER_TEMP/markvault-release.jks"
+          keytool -list -keystore "$RUNNER_TEMP/markvault-release.jks" \
+            -storepass:env MARKVAULT_RELEASE_STORE_PASSWORD \
+            -alias "$MARKVAULT_RELEASE_KEY_ALIAS" >/dev/null
+
+      - name: Build APK
+        env:
+          MARKVAULT_RELEASE_STORE_FILE: ${{ runner.temp }}/markvault-release.jks
+          MARKVAULT_RELEASE_STORE_PASSWORD: ${{ secrets.MARKVAULT_RELEASE_STORE_PASSWORD }}
+          MARKVAULT_RELEASE_KEY_ALIAS: ${{ secrets.MARKVAULT_RELEASE_KEY_ALIAS }}
+          MARKVAULT_RELEASE_KEY_PASSWORD: ${{ secrets.MARKVAULT_RELEASE_KEY_PASSWORD }}
+        run: |
+          cd project
+          if [[ "$GITHUB_REF" == refs/heads/verify/* ]]; then
+            gradle assembleReleaseAndroidTest --no-daemon
+          else
+            gradle assembleRelease --no-daemon
+          fi
+
+      - name: Remove temporary release signing file
+        if: always()
+        run: rm -f "$RUNNER_TEMP/markvault-release.jks"
+
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules >/dev/null
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Real app on Android 16, exact signed artifacts and persisted 277477-chunk HNSW
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 36
+          target: google_apis
+          arch: x86_64
+          disable-animations: true
+          emulator-boot-timeout: 420
+          ram-size: 6144M
+          disk-size: 8192M
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none
+          script: |
+            set -euo pipefail
+            adb install -g exact62/MarkVault.apk
+            adb install -t project/app/build/outputs/apk/androidTest/release/app-release-androidTest.apk
+            adb shell svc wifi disable
+            adb shell svc data disable
+            adb shell am instrument -w -r -e class 'com.tebogo.markvault.HnswRegressionDiagnostic#seed' com.tebogo.markvault.test/androidx.test.runner.AndroidJUnitRunner | tee seed.txt
+            grep -F 'OK (1 test)' seed.txt
+            adb shell am force-stop com.tebogo.markvault
+            for version in 62 63 64; do
+              if [ "$version" != 62 ]; then adb install -r -g exact$version/MarkVault.apk; fi
+              adb logcat -c
+              adb shell am instrument -w -r -e class 'com.tebogo.markvault.HnswRegressionDiagnostic#cleanQueries' com.tebogo.markvault.test/androidx.test.runner.AndroidJUnitRunner | tee clean-$version.txt
+              adb logcat -d -s HnswRegression MarkVaultPerf MarkVaultAccuracy HnswIndex AndroidRuntime > clean-$version.log
+              cat clean-$version.log
+              grep -F 'OK (1 test)' clean-$version.txt
+              adb shell am force-stop com.tebogo.markvault
+              adb logcat -c
+              adb shell am instrument -w -r -e class 'com.tebogo.markvault.HnswRegressionDiagnostic#staleQueries' com.tebogo.markvault.test/androidx.test.runner.AndroidJUnitRunner | tee stale-$version.txt
+              adb logcat -d -s HnswRegression MarkVaultPerf MarkVaultAccuracy HnswIndex AndroidRuntime > stale-$version.log
+              cat stale-$version.log
+              grep -F 'OK (1 test)' stale-$version.txt
+              adb shell am force-stop com.tebogo.markvault
+            done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: diagnostic-results
+          path: |
+            clean-*.txt
+            clean-*.log
+            stale-*.txt
+            stale-*.log
+            seed.txt
