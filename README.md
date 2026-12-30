@@ -10,6 +10,13 @@ MarkVault is an Android library and document reader with on-device search, optio
 
 Install over your existing version to preserve your library/settings when the signing certificate matches. Updates use the original release signer; MarkVault does not automatically install updates.
 
+## 5.5.63 (512)
+
+- Automatic in-app downloads on unmetered internet (default on when unset; an independent Settings toggle). Daily availability checks still respect the user's existing opt-out.
+- Android persists and schedules the download job only when a newer stable APK is found and conditions allow. Transfers resume from a private partial file; no always-on downloader or browser redirect.
+- SHA-256, expected version, package and original signing certificate verified before installation. Users must explicitly tap Install update and approve Android's installer.
+- See `CHANGES-5.5.63.md` inside `source.zip` and [verification results](VERIFICATION-5.5.63-RESULTS.md). Existing data and search/index behavior are preserved.
+
 ## 5.5.62 (511)
 
 - Faster IVF index build/sync and bounded article-ID paging during exact search.

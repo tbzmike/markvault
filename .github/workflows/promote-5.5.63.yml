@@ -1,0 +1,42 @@
+name: Promote verified MarkVault 5.5.63
+on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/promote-5.5.63.yml"
+permissions:
+  contents: write
+  actions: read
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify signed CI gates
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api repos/tbzmike/markvault/actions/runs/52768923958 --jq '[.head_sha,.conclusion] | join(" ")' | grep -Fx '7cc7b29c4f8a59b7c6ca60469d330f0d4fccb49c success'
+      - uses: actions/download-artifact@v4
+        with:
+          repository: tbzmike/markvault
+          run-id: 52768923958
+          github-token: ${{ github.token }}
+          name: MarkVault-APK
+          path: promotion
+      - name: Match privately delivered bytes
+        run: |
+          echo '3358150ab2f55d25903b2b01ccef3e47b62398efad9a7052c4dfea20a0e18fd1  promotion/MarkVault.apk' | sha256sum -c
+          echo '21cc5ef7d124b06a8c05c3f21da6c70f3ab6111d2d5af2e3ef3c24c2ccaf1ffb  promotion/source.zip' | sha256sum -c
+          cmp source.zip promotion/source.zip
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest
+          name: "MarkVault 5.5.63 — automatic in-app updates"
+          body: |
+            Signed verified 5.5.63 (512). Daily stable release checks can automatically download verified updates on unmetered internet; optional toggle, no automatic installation. Install with Android's normal confirmation. Existing search/index improvements are retained.
+            CI: https://github.com/tbzmike/markvault/actions/runs/52768923958
+          make_latest: true
+          overwrite_files: true
+          files: promotion/MarkVault.apk
