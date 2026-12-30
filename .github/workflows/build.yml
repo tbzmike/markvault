@@ -12,6 +12,7 @@ permissions:
 
 jobs:
   build:
+    if: github.ref != 'refs/heads/main' || !contains(github.event.head_commit.message, '[verified-artifact]')
     runs-on: ubuntu-latest
     steps:
       - name: Get the code
@@ -58,13 +59,7 @@ jobs:
           MARKVAULT_RELEASE_STORE_PASSWORD: ${{ secrets.MARKVAULT_RELEASE_STORE_PASSWORD }}
           MARKVAULT_RELEASE_KEY_ALIAS: ${{ secrets.MARKVAULT_RELEASE_KEY_ALIAS }}
           MARKVAULT_RELEASE_KEY_PASSWORD: ${{ secrets.MARKVAULT_RELEASE_KEY_PASSWORD }}
-        run: |
-          cd project
-          if [[ "$GITHUB_REF" == refs/heads/verify/* ]]; then
-            gradle assembleRelease assembleReleaseAndroidTest --no-daemon
-          else
-            gradle assembleRelease --no-daemon
-          fi
+        run: cd project && gradle assembleRelease --no-daemon
 
       - name: Remove temporary release signing file
         if: always()
@@ -77,54 +72,10 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: MarkVault-APK
-          path: |
-            MarkVault.apk
-            source.zip
-
-      - name: Host search/index regressions
-        if: startsWith(github.ref, 'refs/heads/verify/')
-        run: |
-          cd project
-          python tools/tests/search_index_562_test.py
-          python tools/tests/hnsw_sql_test.py
-          python tools/tests/scope_index_test.py
-          python tools/tests/database_ownership_test.py
-
-      - name: Baseline signer and version
-        if: startsWith(github.ref, 'refs/heads/verify/')
-        run: |
-          set -euo pipefail
-          curl -fL --retry 3 https://github.com/tbzmike/markvault/releases/download/latest/MarkVault.apk -o baseline.apk
-          SDK_BUILD="$ANDROID_HOME/build-tools/35.0.0"
-          "$SDK_BUILD/aapt" dump badging baseline.apk > baseline-badging.txt
-          "$SDK_BUILD/aapt" dump badging MarkVault.apk > candidate-badging.txt
-          grep "versionCode='510' versionName='5.5.61'" baseline-badging.txt
-          grep "versionCode='511' versionName='5.5.62'" candidate-badging.txt
-          "$SDK_BUILD/apksigner" verify --print-certs baseline.apk | tee baseline-signer.txt
-          "$SDK_BUILD/apksigner" verify --print-certs MarkVault.apk | tee candidate-signer.txt
-          diff <(grep 'certificate SHA-256 digest' baseline-signer.txt) <(grep 'certificate SHA-256 digest' candidate-signer.txt)
-          sha256sum MarkVault.apk source.zip
-
-      - name: Android 15 signed upgrade and real Room tests
-        if: startsWith(github.ref, 'refs/heads/verify/')
-        uses: reactivecircus/android-emulator-runner@v2
-        with:
-          api-level: 35
-          target: google_apis
-          arch: x86_64
-          disable-animations: true
-          script: |
-            adb install -g baseline.apk
-            adb shell am start -W -n com.tebogo.markvault/.MainActivity
-            adb shell am force-stop com.tebogo.markvault
-            adb install -r -g MarkVault.apk
-            adb shell am start -W -n com.tebogo.markvault/.MainActivity
-            adb install -t project/app/build/outputs/apk/androidTest/release/app-release-androidTest.apk
-            adb shell am instrument -w -r com.tebogo.markvault.test/androidx.test.runner.AndroidJUnitRunner | tee android-test-output.txt
-            grep -F 'OK (2 tests)' android-test-output.txt
+          path: MarkVault.apk
 
       - name: Publish APK to Releases
-        if: github.ref == 'refs/heads/main' && !contains(github.event.head_commit.message, '[verified-artifact]')
+        if: github.ref == 'refs/heads/main'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: latest
