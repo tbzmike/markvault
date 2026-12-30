@@ -52,8 +52,10 @@ jobs:
           unzip -q exact64/source.zip -d project
           cp HnswRegressionDiagnostic.kt project/app/src/androidTest/java/com/tebogo/markvault/
           mkdir -p project/app/src/androidTest/assets
-          curl -fL --retry 2 https://storage.googleapis.com/mediapipe-models/text_embedder/universal_sentence_encoder/float32/latest/universal_sentence_encoder.tflite -o project/app/src/androidTest/assets/use_lite.tflite
-          echo '89ad3c74175dd8caa398cc22b657296d94302d20c525c12b58b29420f7249749  project/app/src/androidTest/assets/use_lite.tflite' | sha256sum -c -
+          curl -fL --retry 2 https://huggingface.co/Xenova/all-MiniLM-L6-v2/resolve/main/onnx/model_quantized.onnx -o project/app/src/androidTest/assets/minilm_l6_v2.onnx
+          curl -fL --retry 2 https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2/resolve/main/vocab.txt -o project/app/src/androidTest/assets/minilm_l6_v2_vocab.txt
+          echo 'afdb6f1a0e45b715d0bb9b11772f032c399babd23bfc31fed1c170afc848bdb1  project/app/src/androidTest/assets/minilm_l6_v2.onnx' | sha256sum -c -
+          echo '07eced375cec144d27c900241f3e339478dec958f92fddbc551f295c992038a3  project/app/src/androidTest/assets/minilm_l6_v2_vocab.txt' | sha256sum -c -
       - name: Prepare release signing
         shell: bash
         env:
@@ -117,6 +119,8 @@ jobs:
             adb shell svc wifi disable
             adb shell svc data disable
             adb shell am instrument -w -r -e class 'com.tebogo.markvault.HnswRegressionDiagnostic#seed' com.tebogo.markvault.test/androidx.test.runner.AndroidJUnitRunner | tee seed.txt
+            adb logcat -d -s HnswRegression MarkVault AndroidRuntime ONNXRuntime > seed.log
+            cat seed.log
             grep -F 'OK (1 test)' seed.txt
             adb shell am force-stop com.tebogo.markvault
             for version in 62 63 64; do
@@ -144,3 +148,4 @@ jobs:
             stale-*.txt
             stale-*.log
             seed.txt
+            seed.log

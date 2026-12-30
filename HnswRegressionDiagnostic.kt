@@ -22,7 +22,7 @@ import kotlin.random.Random
 class HnswRegressionDiagnostic {
     private val inst = InstrumentationRegistry.getInstrumentation()
     private val ctx = inst.targetContext
-    private val descriptor = ModelCatalog.USE_LITE_V1
+    private val descriptor = ModelCatalog.MINI_LM_L6_V2
     private val mv = descriptor.id + "::chunked-v1"
     private val noteCount = 42000
     private val vectorCount = 277477
@@ -37,7 +37,8 @@ class HnswRegressionDiagnostic {
         prefs.setRerankEnabled(false); prefs.setAiLlmSearchEnabled(false); prefs.setQuestionAwarenessEnabled(false)
         prefs.setLiveSearchEnabled(false); prefs.setTopicVersion(Topics.VERSION); prefs.setLinksVersion(Wikilinks.VERSION)
         val model = File(ctx.filesDir, descriptor.localFilename)
-        inst.context.assets.open("use_lite.tflite").use { input -> model.outputStream().use { input.copyTo(it) } }
+        inst.context.assets.open(descriptor.localFilename).use { input -> model.outputStream().use { input.copyTo(it) } }
+        for(asset in descriptor.extraFiles) inst.context.assets.open(asset.localFilename).use { input -> File(ctx.filesDir,asset.localFilename).outputStream().use { input.copyTo(it) } }
         val embedder = Embedder(ctx, descriptor)
         assertTrue(embedder.isModelAvailable())
         val centers = topics.map { checkNotNull(embedder.embed(it)) }
