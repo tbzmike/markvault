@@ -1,0 +1,88 @@
+name: Verify exact MarkVault 5.5.62 APK on Android 16
+on:
+  push:
+    branches: [verify/markvault-5.5.62-search-index]
+    paths: [".github/workflows/verify-markvault-5.5.62-api36.yml"]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+      - uses: actions/download-artifact@v4
+        with:
+          name: MarkVault-APK
+          repository: tbzmike/markvault
+          run-id: 52763066830
+          github-token: ${{ github.token }}
+          path: verified
+      - name: Require exact signed artifact and source
+        run: |
+          set -euo pipefail
+          echo 'c4e4d9896a3e4d641236fa7d7154409e263c71c11c9f3d69bc25a9d98c52e136  verified/MarkVault.apk' | sha256sum -c -
+          echo 'bb66c0bb0a668ae6af6f50bf170c28dfa7ce043d589be257f608094a0b9286ac  verified/source.zip' | sha256sum -c -
+          cmp verified/source.zip source.zip
+          unzip -q source.zip -d project
+      - name: Prepare temporary test signing
+        env:
+          MARKVAULT_RELEASE_KEYSTORE_B64: ${{ secrets.MARKVAULT_RELEASE_KEYSTORE_B64 }}
+        run: |
+          set +x
+          set -euo pipefail
+          umask 077
+          printf '%s' "$MARKVAULT_RELEASE_KEYSTORE_B64" | base64 --decode > "$RUNNER_TEMP/markvault-release.jks"
+          test -s "$RUNNER_TEMP/markvault-release.jks"
+      - name: Compile and sign runtime-only instrumentation
+        env:
+          MARKVAULT_RELEASE_STORE_FILE: ${{ runner.temp }}/markvault-release.jks
+          MARKVAULT_RELEASE_STORE_PASSWORD: ${{ secrets.MARKVAULT_RELEASE_STORE_PASSWORD }}
+          MARKVAULT_RELEASE_KEY_ALIAS: ${{ secrets.MARKVAULT_RELEASE_KEY_ALIAS }}
+          MARKVAULT_RELEASE_KEY_PASSWORD: ${{ secrets.MARKVAULT_RELEASE_KEY_PASSWORD }}
+        run: cd project && gradle assembleReleaseAndroidTest --no-daemon
+      - name: Remove signing file
+        if: always()
+        run: rm -f "$RUNNER_TEMP/markvault-release.jks"
+      - name: Verify baseline and candidate signatures
+        run: |
+          set -euo pipefail
+          curl -fL --retry 3 --max-time 120 https://github.com/tbzmike/markvault/releases/download/latest/MarkVault.apk -o baseline.apk
+          SDK_BUILD="$ANDROID_HOME/build-tools/35.0.0"
+          "$SDK_BUILD/aapt" dump badging baseline.apk > baseline-badging.txt
+          grep "versionCode='510' versionName='5.5.61'" baseline-badging.txt
+          "$SDK_BUILD/apksigner" verify --print-certs baseline.apk | tee baseline-signer.txt
+          "$SDK_BUILD/apksigner" verify --print-certs verified/MarkVault.apk | tee candidate-signer.txt
+          diff <(grep 'certificate SHA-256 digest' baseline-signer.txt) <(grep 'certificate SHA-256 digest' candidate-signer.txt)
+      - name: Permit runner KVM access
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules >/dev/null
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -l /dev/kvm
+      - name: Android 16 exact signed APK runtime and upgrade
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 36
+          target: google_apis
+          arch: x86_64
+          disable-animations: true
+          emulator-boot-timeout: 420
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none
+          script: |
+            timeout 100s adb install -g baseline.apk
+            timeout 60s adb shell am start -W -n com.tebogo.markvault/.MainActivity
+            adb shell am force-stop com.tebogo.markvault
+            timeout 100s adb install -r -g verified/MarkVault.apk
+            timeout 60s adb shell am start -W -n com.tebogo.markvault/.MainActivity
+            timeout 90s adb install -t project/app/build/outputs/apk/androidTest/release/app-release-androidTest.apk
+            bash -o pipefail -c 'timeout 180s adb shell am instrument -w -r com.tebogo.markvault.test/androidx.test.runner.AndroidJUnitRunner | tee android-test-output.txt'
+            grep -F 'OK (2 tests)' android-test-output.txt
