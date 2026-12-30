@@ -6,9 +6,16 @@ MarkVault is an Android library and document reader with on-device search, optio
 
 - [Latest signed MarkVault APK](https://github.com/tbzmike/markvault/releases/download/latest/MarkVault.apk)
 - [Release page](https://github.com/tbzmike/markvault/releases/tag/latest)
-- [Source ZIP](https://github.com/tbzmike/markvault/blob/main/source.zip)
+- [Direct source.zip](https://raw.githubusercontent.com/tbzmike/markvault/main/source.zip)
 
 Install over your existing version to preserve your library/settings when the signing certificate matches. Updates use the original release signer; MarkVault does not automatically install updates.
+
+## 5.5.65 (514)
+
+- Fixes unnecessary embedding/index maintenance triggered by unrelated settings and history writes: only actual model changes are handled as model changes.
+- Selected Blue HNSW is synchronized before inactive IVF, so valid HNSW searches can resume sooner while the other index is still being maintained.
+- Retains accurate exact fallback for stale/incompatible indexes, using the existing exact native scorer and showing the reason in saved Search Timing.
+- No reset/reindex, ranking/scope/model/AI policy change, or loss of 5.5.64 offline HTML and startup fixes. Actual Android 16 synthetic-collection tests preserved the existing graph and result IDs across signed upgrade, and confirmed real new-file/model-change maintenance and both search engines. See [verification results](VERIFICATION-5.5.65-RESULTS.md); phone timing is not claimed.
 
 ## 5.5.64 (513)
 
