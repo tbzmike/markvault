@@ -1,0 +1,104 @@
+--- a/app/src/main/java/com/tebogo/markvault/AppViewModel.kt
++++ b/app/src/main/java/com/tebogo/markvault/AppViewModel.kt
+@@ -6050,9 +6050,16 @@
+             return null
+         }
+ 
+-        for (row in rows) {
++        // If blue HNSW must perform its existing accuracy-preserving exact
++        // fallback, use the same ordered full-precision native dot product as
++        // its candidate scorer. This does not alter candidates, scopes,
++        // accumulation order, or the scalar fallback for unavailable JNI.
++        val nativeScores = if (activeSearchTrace?.hnswEnabled ?: hnswSearchEnabled.value)
++            com.tebogo.markvault.search.ExactVectorScorer.score(qVec, rows.map { it.vector }.toTypedArray())
++        else null
++        for ((index, row) in rows.withIndex()) {
+             if (row.vector.size != qVec.size * 4) continue
+-            val score = normalizedEmbeddingDot(qVec, row.vector)
++            val score = nativeScores?.get(index) ?: normalizedEmbeddingDot(qVec, row.vector)
+             val existing = scores[row.noteId]
+             if (existing == null || score > existing) scores[row.noteId] = score
+         }
+@@ -6967,7 +6974,11 @@
+                     android.os.SystemClock.elapsedRealtime() - validationStarted, validationStarted)
+                 if (stats == null || stats.dim != qVec.size || stats.embeddingCountAtBuild != count ||
+                     stats.embeddingWatermark < newest) {
+-                    android.util.Log.w("MarkVaultAccuracy", "HNSW stale for $modelVersionAtStart; using exact scan")
++                    timingTrace?.timings?.add("HNSW index not current; exact fallback", 0L)
++                    android.util.Log.w("MarkVaultAccuracy", "HNSW stale for $modelVersionAtStart: " +
++                        "indexCount=${stats?.embeddingCountAtBuild} dbCount=$count " +
++                        "indexDim=${stats?.dim} queryDim=${qVec.size} " +
++                        "indexWatermark=${stats?.embeddingWatermark} dbWatermark=$newest; using exact scan")
+                     null
+                 } else {
+                     _searchWorkStage.value = "Searching blue HNSW index…"
+--- a/app/src/main/java/com/tebogo/markvault/search/EmbeddingService.kt
++++ b/app/src/main/java/com/tebogo/markvault/search/EmbeddingService.kt
+@@ -621,6 +621,38 @@
+ 
+                 awaitUnpaused()
+                 if (descriptor.id in prefs.disabledEmbeddingModels.first()) continue
++                // Publish the currently selected model's HNSW delta before maintaining
++                // its inactive IVF index, when HNSW is the selected search backend.
++                // Both indexes are still synchronized, and the existing pause/stop and
++                // model-exclusion checks remain authoritative. Do not leave the graph
++                // stale behind an unrelated full IVF membership reconciliation.
++                val prioritizeActiveHnsw = descriptor.id == prefs.activeModelId.first() &&
++                    prefs.hnswSearchEnabled.first()
++                suspend fun syncHnsw() {
++                    if (modelWork.maintainHnsw && modelWork.modelVersion !in prefs.hnswExcludedModels.first()) {
++                        val rows = dao.embeddingCount(modelWork.modelVersion)
++                        if (rows >= 500) {
++                            updateNotification(overallDone, totalWork, false,
++                                modelName = "${descriptor.shortName} · syncing blue HNSW")
++                            try {
++                                val stats = hnswIndex.synchronizeModel(dao, modelWork.modelVersion,
++                                    descriptor.embeddingDim, dirtyNoteIds)
++                                android.util.Log.i("EmbeddingService",
++                                    "HNSW synchronized ${descriptor.id}: ${stats.numVectors} chunks")
++                            } catch (error: kotlinx.coroutines.CancellationException) {
++                                throw error
++                            } catch (error: Exception) {
++                                android.util.Log.e("EmbeddingService", "HNSW sync failed for ${descriptor.id}", error)
++                            }
++                        } else if (hnswIndex.isAvailable(modelWork.modelVersion)) {
++                            hnswIndex.delete(modelWork.modelVersion)
++                        }
++                        hnswIndex.unload()
++                    }
++                }
++                if (prioritizeActiveHnsw) syncHnsw()
++                awaitUnpaused()
++                if (descriptor.id in prefs.disabledEmbeddingModels.first()) continue
+                 // v5.5.8 — ANN maintenance belongs to the MODEL that owns the
+                 // vectors, not whichever model happens to be active in the UI.
+                 // Avoid a full vector-table scan when absolutely nothing changed:
+@@ -717,26 +749,8 @@
+ 
+                 awaitUnpaused()
+                 if (descriptor.id in prefs.disabledEmbeddingModels.first()) continue
+-                if (modelWork.maintainHnsw && modelWork.modelVersion !in prefs.hnswExcludedModels.first()) {
+-                    val rows = dao.embeddingCount(modelWork.modelVersion)
+-                    if (rows >= 500) {
+-                        updateNotification(overallDone, totalWork, false,
+-                            modelName = "${descriptor.shortName} · syncing blue HNSW")
+-                        try {
+-                            val stats = hnswIndex.synchronizeModel(dao, modelWork.modelVersion,
+-                                descriptor.embeddingDim, dirtyNoteIds)
+-                            android.util.Log.i("EmbeddingService",
+-                                "HNSW synchronized ${descriptor.id}: ${stats.numVectors} chunks")
+-                        } catch (error: kotlinx.coroutines.CancellationException) {
+-                            throw error
+-                        } catch (error: Exception) {
+-                            android.util.Log.e("EmbeddingService", "HNSW sync failed for ${descriptor.id}", error)
+-                        }
+-                    } else if (hnswIndex.isAvailable(modelWork.modelVersion)) {
+-                        hnswIndex.delete(modelWork.modelVersion)
+-                    }
+-                    hnswIndex.unload()
+-                }
++                if (!prioritizeActiveHnsw) syncHnsw()
++
+ 
+                 completedModels++
+                 // v5.5.47: closing the embedder above already releases the
